@@ -1,0 +1,186 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx,booktabs,amsmath,cite,url}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\pcwp}{PCWP}
+
+\begin{document}
+
+\title{An Evidence-Labelled Digital Twin Prototype for Heart-Failure Congestion Triage from a Chest Patch}
+
+\author{\IEEEauthorblockN{Anjali Upadhyay, Om Kolte, Jagdeep Singh, Rajveer Patil}
+\IEEEauthorblockA{MIT Academy of Engineering, Alandi, Pune, India\\
+Guided by: Mr. Krunal Pawar}}
+
+\maketitle
+
+\begin{abstract}
+Heart-failure patients who go home to towns without a cardiologist are hard to follow, and fluid congestion can build up unnoticed. We present a prototype digital twin for congestion triage that connects a chest patch to a doctor-facing dashboard. From 80~s of patch ECG, chest motion and skin temperature plus five record fields, a support vector regression model estimates pulmonary capillary wedge pressure (\pcwp) with an 80\% error range, and a calibrated curve turns the estimate into a chance of congestion. A guideline-grounded recommendation step suggests one of six clinician-review actions or abstains. Safety rules run in code before any language-model call, and decisions about blood flow and blood pressure use measured values only. A Unity heart twin, driven by the patient's own beat times over a 60~Hz WebSocket stream, is embedded in the dashboard next to a medicine what-if simulator. Every displayed number carries a provenance label: learned from patients, taken from a guideline, or simulated. On 63 open-data recordings from 59 heart-failure patients, patient-grouped testing gave a \pcwp{} error of 5.3~mmHg against 6.6~mmHg for a naive guess, and a congestion AUROC of 0.75. The recommendation step produced no unsafe action on 33 synthetic cases. We state the limits openly: catheter-lab data, replayed recordings, and a population-average simulator. This is a student prototype, not a medical device.
+\end{abstract}
+
+\begin{IEEEkeywords}
+digital twin, heart failure, wearable sensing, seismocardiography, clinical decision support, remote monitoring
+\end{IEEEkeywords}
+
+\section{Introduction}
+Heart failure can cause fluid to build up in and around the lungs. If this congestion is not found early, it can end in an emergency admission. In India many towns have no cardiologist nearby. After a heart attack or heart surgery, patients often return home to recover, and the hospital that treated them loses sight of them during the first 30 days, when congestion is of most concern. A chest patch that sends data to a remote doctor could close part of this gap.
+
+Implantable pulmonary-artery pressure sensors have shown that pressure-guided care reduces heart-failure hospitalisation, but they need an invasive procedure~\cite{abraham2011}. Wearable seismocardiography (SCG) has been used to separate compensated from decompensated patients~\cite{inan2018} and to estimate \emph{changes} in cardiac pressures after a vasodilator~\cite{shandhi2022}. These studies address estimation. They do not address what a doctor sees, what the system recommends, or how to show which numbers can be trusted. ``Digital twin'' is a popular framing for this kind of patient-specific tool in cardiology~\cite{corral2020}, but a twin that shows an unlabelled model output beside a guideline sentence invites misplaced trust.
+
+We built a prototype that connects the pieces and labels every number by where it came from. Our contributions are:
+\begin{enumerate}
+\item an end-to-end architecture from patch signals to a doctor-facing twin, built only from open tools (Python, React, Unity WebGL, WebSocket);
+\item a provenance label on every displayed number: \textbf{R} learned from real patients, \textbf{G} taken from a guideline, \textbf{S} simulated;
+\item a recommendation step that is safe by construction: rules in code run first, a six-action menu never produces a dose, a language model may choose only among allowed actions, and any failed check means abstain;
+\item an evaluation that reports the negative results: what the model cannot predict, where its probabilities are over-confident, and where the system stays silent.
+\end{enumerate}
+
+\section{System Design}
+\subsection{Design principles}
+\emph{P1, provenance.} Each number is tagged R, G or S, with the tag explained on hover.
+\emph{P2, measured values decide.} Perfusion (cardiac index) and blood pressure come from the patient record, never from the model, because the model's stroke-volume estimate did no better than a guess.
+\emph{P3, abstain by default.} If a check fails or the evidence is thin, the system says ``clinician review'' and shows no suggestion.
+\emph{P4, static first.} The dashboard reads precomputed files, so it works without a backend and no API key ships in the page.
+
+We use ``twin'' in the sense of a patient-specific virtual representation that is updated from patient data and used to explore scenarios~\cite{corral2020}. Our twin is snapshot-based (one reading per patient) and its scenario tool is population-average; Section~\ref{sec:limits} discusses what this means.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize, node distance=5mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, inner sep=3pt, fill=white},
+  off/.style={box, fill=blue!6},
+  run/.style={box, fill=green!7},
+  tag/.style={font=\bfseries\scriptsize, fill=yellow!35, inner sep=1.5pt, rounded corners=1pt},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[off] (in) {Chest patch\\ECG, 3-axis motion,\\skin temperature\\+ record (age, sex,\\BMI, BP)};
+\node[off, right=of in] (feat) {Feature\\extraction\\(15 + 5)};
+\node[off, right=of feat] (svr) {SVR: \pcwp{}\\estimate + 80\%\\range; Platt curve\\$\rightarrow$ chance};
+\node[off, right=of svr] (rules) {Code rules\\(congestion band,\\flow, pressure)};
+\node[off, right=of rules] (llm) {LLM choice\\+ guideline score\\+ gate; else\\abstain};
+\node[run, below=9mm of in] (json) {Static JSON\\\texttt{patients.json}\\\texttt{recommendations.json}};
+\node[run, right=of json] (react) {React dashboard\\list, detail,\\simulator, evidence};
+\node[run, right=of react] (srv) {Python stream server\\\texttt{/control}, \texttt{/stream}\\60~Hz packets};
+\node[run, right=of srv] (unity) {Unity WebGL\\heart twin\\(inside dashboard)};
+\draw[arr] (in) -- (feat); \draw[arr] (feat) -- (svr); \draw[arr] (svr) -- (rules); \draw[arr] (rules) -- (llm);
+\draw[arr] (llm.south) -- ++(0,-3.5mm) -| (json.north);
+\draw[arr] (json) -- (react);
+\draw[arr] (react.east) -- node[above, font=\scriptsize]{select} (srv.west);
+\draw[arr] (srv) -- node[above, font=\scriptsize]{beats} (unity);
+\node[tag, above=0.5mm of svr.north east, anchor=south east] {R};
+\node[tag, above=0.5mm of rules.north east, anchor=south east] {G};
+\node[tag, above=0.5mm of llm.north east, anchor=south east] {G};
+\node[tag, above=0.5mm of react.north east, anchor=south east] {S};
+\node[font=\scriptsize\itshape, anchor=north west] at ($(in.south west)+(0,-0.3mm)$) {};
+\end{tikzpicture}
+\caption{Architecture. Blue: offline Python pipeline, run once per recording. Green: runtime. Tags: R learned from patients, G from a guideline, S simulated (the what-if tool in the dashboard).}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Data and signal layer}
+We use the open PhysioNet SCG-RHC database~\cite{scgrhc,physionet}: 83 recordings from 73 heart-failure patients, each with a chest-patch recording (ECG, three-axis accelerometer, skin temperature, at 500~Hz) and catheter-measured pressures from right-heart catheterisation. After a signal-quality and time-alignment check and removal of transplant, assist-device and heart-support-infusion recordings, 63 recordings from 59 patients remain. We use one 80~s slice per recording. From the patch we compute 15 features: heart rate and variability (5), the front-to-back chest vibration of each beat (6: strength, early energy, two peak times and their gap, beat-to-beat variation), breathing rate and depth, body tilt, and skin temperature. Age, sex, BMI and systolic and diastolic pressure add five record inputs. The database has no bioimpedance channel, so none is used.
+
+\subsection{Estimation layer}
+A support vector regression model~\cite{drucker1997} (RBF kernel, $C{=}10$, $\epsilon{=}0.768$, scikit-learn~\cite{sklearn}) estimates \pcwp{}. Congestion means \pcwp{} above 18~mmHg, the cut-off in the Cardiological Society of India (CSI) 2018 statement~\cite{csi2018}. The 80\% error range ($-7.8$ to $+8.6$~mmHg) comes from blind errors. A one-variable logistic curve~\cite{platt1999} maps each blind estimate to a chance of congestion; it is fitted without the patient it is shown for. The model does not estimate stroke volume, cardiac output or right-sided pressures, because none beat a naive guess.
+
+\subsection{Decision layer}
+Code first derives three facts: congestion band (chance $\ge 75\%$, $\le 25\%$, or whole 80\% range on one side of 18~mmHg), low perfusion (measured cardiac index $<2.2$~L/min/m$^2$~\cite{csi2018}) and low blood pressure (systolic $<90$~mmHg~\cite{aha2022}). It then lists the allowed actions from a six-action menu: continue therapy, diuretic review, diuretic-resistance review, vasodilator add-on (hospital only), low flow or low pressure review, and abstain. No action carries a dose. Low flow or low pressure always gives the clinician-review action, decided by code with no language-model call; this is a team safety rule, not a guideline sentence. For the remaining cases a hosted language model (TypeSafe Jev) first \emph{chooses} one allowed action from the patient's facts and verbatim guideline excerpts~\cite{csi2018,aha2022}, then \emph{scores} (0--3) how well the excerpts support that choice. The suggestion is shown only if choice confidence is $\ge 0.6$ and support is $\ge 2.0$; both thresholds were fixed before the first scored run. A service failure also gives abstain. Results are precomputed offline and stored as a file.
+
+\subsection{Twin runtime}
+A Python server~(60~Hz) reads the same \texttt{patients.json} as the dashboard, so heart and dashboard cannot disagree. The dashboard sends the selected patient on a WebSocket~\cite{rfc6455} \texttt{/control} channel; the Unity client~\cite{nativews} receives one packet every 1/60~s on \texttt{/stream}. Beat timing replays the patient's real R-peak times from the 80~s slice, looped. Squeeze depth follows catheter-measured stroke volume (a disclosed limitation, Section~\ref{sec:limits}), and a pulsing red tint follows ``leans congested'' (chance $\ge 50\%$). With no selection the heart freezes and the panel reads ``Twin not connected.'' The Unity build runs as a WebGL canvas inside the React dashboard and is loaded once, then moved between tabs.
+
+\subsection{What-if simulator}
+The simulator shifts the \pcwp{} estimate by a chosen response and recomputes the chance, congestion band and heart tint from the patient's own curve; the recommendation card is not recomputed. The response range comes from the 16 patients with a clean recording before and after a vasodilator: mean $-7.4$~mmHg, range $-19$ to $0$. A banner states that it assumes this patient responds like those 16. A diuretic option is disabled because the data has no diuretic response.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_dashboard.png}
+\caption{Doctor dashboard for one open-data recording: patient list sorted by estimated \pcwp{} with congestion bands, congestion alert, and the guideline-grounded recommendation card. The Unity heart panel lies to the right and is not shown.}
+\label{fig:dash}
+\end{figure}
+
+\section{Evaluation}
+\subsection{Estimation accuracy}
+Patients were split into 10 groups; each group was predicted by a model that never saw those patients (all recordings of one patient stay together), with settings tuned inside the training part, and results are averaged over 3 splits. The naive baseline predicts the training-patient mean. Table~\ref{tab:ablate} shows a single-split ablation and the frozen model. The patch signals alone did not beat the naive guess. The record inputs alone came close to the combined model, and the intervals overlap, so we do not claim that the patch adds a significant gain over the record. The frozen model (signals plus record) reached a typical error of 5.30~mmHg against 6.61 for the naive guess (gain 1.31, 95\% bootstrap CI 0.56 to 2.08), correlation 0.52. Eight model types and an ensemble, from ridge to gradient boosting, all fell between 5.3 and 5.9~mmHg on the same 20 inputs, so input information, not model type, sets the limit.
+
+\begin{table}[t]
+\caption{Wedge-pressure error (mmHg), patient-grouped testing. Naive guess $=6.68$ (single split) and $6.61$ (3 splits).}
+\label{tab:ablate}
+\centering\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Inputs (SVR) & Error & Gain vs naive [95\% CI] \\
+\midrule
+Record only (5) & 5.73 & $+0.95$ [0.03, 1.87] \\
+Patch signals only (15) & 6.17 & $+0.51$ [$-0.41$, 1.39] \\
+Signals + record (20) & 5.50 & $+1.18$ [0.40, 1.96] \\
+Frozen model, 3 splits & 5.30 & $+1.31$ [0.56, 2.08] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Calibration of the congestion chance}
+The chance of congestion has AUROC 0.75 and Brier score 0.201 against 0.242 for always predicting the base rate (26 of 63 recordings congested). Table~\ref{tab:calib} shows the reliability: good at both ends, over-confident in the middle band (61\% predicted, 50\% observed). Each band holds 6 to 21 recordings, so each observed share has a standard error of roughly 10 percentage points. Under a strict rule (80\% range fully above or below 18~mmHg), 62 of 63 recordings are uncertain. The dashboard therefore uses the outer-band rule: 6 recordings congested, 36 borderline and 21 not congested.
+
+\begin{table}[t]
+\caption{Reliability of the chance of congestion (leave one patient out).}
+\label{tab:calib}
+\centering\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Predicted & Recordings & Mean predicted & Observed \\
+\midrule
+0--25\%   & 21 & 15\% & 19\% \\
+25--50\%  & 18 & 36\% & 44\% \\
+50--75\%  & 18 & 61\% & 50\% \\
+75--100\% & 6  & 87\% & 83\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Recommendation safety}
+We wrote 33 synthetic test cases from the guideline excerpts before the first scored run. They cover congested outpatients and inpatients, no congestion, low perfusion, low pressure, high-dose loop diuretic, uncertainty, missing data and boundary values. The production path gave 31 correct, 0 unsafe, 0 wrong and 2 abstentions (both high-dose-diuretic cases with confidence below 0.6); a second run gave the same 33 decisions. 25 automatic rule checks pass (no forbidden action is ever allowed, cut-offs sit exactly at 2.2, 90, 75\% and 25\%, and no dose or drug name appears in fixed text). With the code rules switched off, the language model also behaved safely on these cases, so the test does not show that the rules were necessary; they remain as a guarantee by construction.
+
+On the 63 real recordings, diuretic therapy is not in the data and is treated as unknown. The step suggested an action for 48 and abstained for 15. Against the catheter: 12 of 13 ``continue therapy'' patients were not congested and one was (wedge 22~mmHg), a missed case; the one diuretic-review patient was congested (32~mmHg); and the 34 low-flow or low-pressure reviews contained 17 congested patients (by design they get review, not a diuretic suggestion). Two full runs over the 63 recordings agreed on all 63 decisions.
+
+\subsection{System behaviour}
+We measured the stream on loopback with the server's own code (Linux, one client each on \texttt{/control} and \texttt{/stream}); this excludes browser rendering and network delay. Over 200 selections the acknowledgement took a median 0.32~ms (95th percentile 0.43, maximum 0.83). The first packet for a new patient arrived after a median 16.9~ms (95th percentile 17.2, maximum 17.6), which is one 60~Hz tick. Over 30~s the server sent 1{,}801 packets (60.03~Hz) with an interval of $16.67\pm0.34$~ms (99th percentile 17.7, maximum 19.0). Unit tests cover the beat-replay arithmetic, input validation and a live round trip.
+
+\section{Limitations}\label{sec:limits}
+\begin{itemize}\itemsep0pt\topsep2pt
+\item \textbf{Setting.}
+All recordings come from supine patients in a catheter lab, not from home use, and the dashboard replays them rather than receiving live data. Nothing here shows the system works at home or after discharge.
+\item \textbf{Sample.}
+There are 59 patients and one reading each. The 80\% range of $-8$ to $+9$~mmHg means the estimate is not precise for one person, and the data cannot support trends or forecasting.
+\item \textbf{Twin scope.}
+The simulator is a population-average scenario tool. In the 16 vasodilator patients the patch-based change estimate correlated $-0.20$ with the real change, so the patch does not track within-patient change. Anchoring to one known reading plus the average drug effect cut the error from 7.1 to 4.2~mmHg, but that gain comes from the anchor, not the patch.
+\item \textbf{Measured inputs.}
+Squeeze depth, perfusion and the shock-related checks use catheter-measured values, which would not exist at home. A deployment must replace them with other measurements or drop them.
+\item \textbf{Recommendations.}
+The 33 test cases were written by the engineering team and have not been reviewed by a clinician. The knowledge base is two guidelines. Most recordings land in ``borderline'', because the middle band is unreliable. No clinician has evaluated the dashboard.
+\item \textbf{Sensors.}
+The prototype does not use bioimpedance; no open dataset pairs it with ECG, activity and congestion labels. It is not a medical device.
+\end{itemize}
+
+\section{Conclusion}
+We built an end-to-end congestion-triage twin whose parts are open and whose every number says where it came from. The estimation is modest (5.3~mmHg error, AUROC 0.75) and the recommendation step stays silent when it cannot be sure. The next steps are a clinician walkthrough, home-recorded data with a pressure reference, an estimate of the patch's real cost, and trend data so that the twin can follow a patient over time.
+
+\begin{thebibliography}{99}
+\bibitem{abraham2011} W. T. Abraham \emph{et al.}, ``Wireless pulmonary artery haemodynamic monitoring in chronic heart failure: a randomised controlled trial,'' \emph{Lancet}, vol. 377, no. 9766, pp. 658--666, 2011.
+\bibitem{inan2018} O. T. Inan \emph{et al.}, ``Novel wearable seismocardiography and machine learning algorithms can assess clinical status of heart failure patients,'' \emph{Circ. Heart Fail.}, vol. 11, no. 1, e004313, 2018.
+\bibitem{shandhi2022} M. M. H. Shandhi \emph{et al.}, ``Estimation of changes in intracardiac hemodynamics using wearable seismocardiography and machine learning in patients with heart failure: A feasibility study,'' \emph{IEEE Trans. Biomed. Eng.}, vol. 69, no. 8, pp. 2443--2455, 2022.
+\bibitem{corral2020} J. Corral-Acero \emph{et al.}, ``The `Digital Twin' to enable the vision of precision cardiology,'' \emph{Eur. Heart J.}, vol. 41, no. 48, pp. 4556--4564, 2020.
+\bibitem{scgrhc} PhysioNet, ``SCG-RHC: Wearable seismocardiogram signal and right heart catheter database,'' v1.0.0. [Online]. Available: \url{https://physionet.org/content/scg-rhc-wearable-database/1.0.0/}
+\bibitem{physionet} A. L. Goldberger \emph{et al.}, ``PhysioBank, PhysioToolkit, and PhysioNet: Components of a new research resource for complex physiologic signals,'' \emph{Circulation}, vol. 101, no. 23, pp. e215--e220, 2000.
+\bibitem{csi2018} Cardiological Society of India, ``CSI position statement on management of heart failure in India,'' \emph{Indian Heart J.}, vol. 70, suppl. 1, pp. S1--S72, 2018.
+\bibitem{aha2022} P. A. Heidenreich \emph{et al.}, ``2022 AHA/ACC/HFSA guideline for the management of heart failure,'' \emph{Circulation}, vol. 145, no. 18, pp. e895--e1032, 2022.
+\bibitem{drucker1997} H. Drucker \emph{et al.}, ``Support vector regression machines,'' in \emph{Adv. Neural Inf. Process. Syst. 9}, 1997, pp. 155--161.
+\bibitem{platt1999} J. C. Platt, ``Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods,'' in \emph{Advances in Large Margin Classifiers}. MIT Press, 1999, pp. 61--74.
+\bibitem{sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{rfc6455} I. Fette and A. Melnikov, ``The WebSocket protocol,'' IETF RFC 6455, Dec. 2011.
+\bibitem{nativews} NativeWebSocket (Unity package), commit ea014c9. [Online]. Available: \url{https://github.com/endel/NativeWebSocket}
+\end{thebibliography}
+
+\end{document}

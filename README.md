@@ -124,6 +124,8 @@ In plain words: when we compare one congested patient with one patient who is no
 
 ## How to run
 
+Full step-by-step guide with checks and troubleshooting: **[INSTALL.md](INSTALL.md)**. The short version:
+
 **Doctor dashboard**
 
 1. Install Node.js version 20 or newer.
