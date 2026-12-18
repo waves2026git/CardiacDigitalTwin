@@ -18,8 +18,8 @@ About 1 GB of free disk space and an internet connection for the first install.
 ## 1. Get the code
 
 ```bash
-git clone <REPOSITORY_URL>
-cd <REPOSITORY_FOLDER>
+git clone https://github.com/waves2026git/CardiacDigitalTwin.git
+cd CardiacDigitalTwin
 ```
 
 ## 2. Install the dashboard (Node)
